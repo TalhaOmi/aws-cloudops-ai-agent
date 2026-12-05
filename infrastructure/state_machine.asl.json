@@ -1,0 +1,83 @@
+{
+  "Comment": "CloudOps incident investigation: ingest -> logs -> runbook -> LLM analysis -> report",
+  "StartAt": "IngestEvent",
+  "States": {
+    "IngestEvent": {
+      "Type": "Task",
+      "Resource": "${IngestEventFunctionArn}",
+      "ResultPath": "$.incident",
+      "Catch": [{ "ErrorEquals": ["InvalidEvent"], "ResultPath": "$.error", "Next": "RejectEvent" }],
+      "Next": "CollectLogs"
+    },
+    "RejectEvent": {
+      "Type": "Fail",
+      "Error": "InvalidEvent",
+      "Cause": "Event failed validation; nothing was investigated."
+    },
+    "CollectLogs": {
+      "Type": "Task",
+      "Resource": "${CollectLogsFunctionArn}",
+      "ResultPath": "$.logs",
+      "Retry": [{ "ErrorEquals": ["States.TaskFailed"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }],
+      "Next": "RetrieveRunbook"
+    },
+    "RetrieveRunbook": {
+      "Type": "Task",
+      "Resource": "${RetrieveRunbookFunctionArn}",
+      "ResultPath": "$.runbooks",
+      "Retry": [{ "ErrorEquals": ["States.TaskFailed"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }],
+      "Next": "AnalyzeIncident"
+    },
+    "AnalyzeIncident": {
+      "Type": "Task",
+      "Resource": "${AnalyzeIncidentFunctionArn}",
+      "ResultPath": "$.analysis",
+      "Retry": [
+        { "ErrorEquals": ["ProviderError", "AnalysisError"], "IntervalSeconds": 2, "MaxAttempts": 2, "BackoffRate": 2.0 }
+      ],
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.analysis_error", "Next": "MarkDegraded" }],
+      "Next": "CheckEscalation"
+    },
+    "MarkDegraded": {
+      "Type": "Pass",
+      "Comment": "LLM path failed: save a clearly-labelled degraded report so a human picks it up.",
+      "Parameters": {
+        "root_cause": "Automated analysis failed; manual investigation required.",
+        "category": "unknown",
+        "confidence": 0,
+        "severity.$": "$.incident.severity_hint",
+        "degraded": true,
+        "guardrail_flags": ["analysis_failed"]
+      },
+      "ResultPath": "$.analysis",
+      "Next": "SaveReport"
+    },
+    "CheckEscalation": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Or": [
+            { "Variable": "$.analysis.confidence", "NumericLessThan": 0.5 },
+            { "Variable": "$.analysis.severity", "StringEquals": "critical" }
+          ],
+          "Next": "FlagForHuman"
+        }
+      ],
+      "Default": "SaveReport"
+    },
+    "FlagForHuman": {
+      "Type": "Pass",
+      "Result": true,
+      "ResultPath": "$.needs_human",
+      "Next": "SaveReport"
+    },
+    "SaveReport": {
+      "Type": "Task",
+      "Resource": "${SaveReportFunctionArn}",
+      "ResultPath": "$.report",
+      "Retry": [{ "ErrorEquals": ["States.TaskFailed"], "IntervalSeconds": 1, "MaxAttempts": 3, "BackoffRate": 2.0 }],
+      "Next": "Done"
+    },
+    "Done": { "Type": "Succeed" }
+  }
+}

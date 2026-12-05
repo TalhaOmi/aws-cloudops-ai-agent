@@ -1,0 +1,131 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: CloudOps AI Agent - EventBridge -> Step Functions -> Lambda -> Bedrock -> DynamoDB
+
+Parameters:
+  BedrockModelId:
+    Type: String
+    Default: anthropic.claude-3-haiku-20240307-v1:0
+    Description: Bedrock model used for incident analysis (must be enabled in your account/region)
+  ProviderName:
+    Type: String
+    Default: bedrock
+    AllowedValues: [bedrock, mock]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 60
+    MemorySize: 256
+    CodeUri: ../
+    Environment:
+      Variables:
+        CLOUDOPS_PROVIDER: !Ref ProviderName
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+        RUNBOOK_BUCKET: !Ref RunbookBucket
+        LOG_BUCKET: !Ref LogBucket
+        REPORTS_TABLE: !Ref ReportsTable
+
+Resources:
+  RunbookBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+
+  LogBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-incident-logs
+            Status: Enabled
+            ExpirationInDays: 30
+
+  ReportsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: incident_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: incident_id, KeyType: HASH }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+
+  IngestEventFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src.handlers.ingest_event.handler
+
+  CollectLogsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src.handlers.collect_logs.handler
+      Policies:
+        - S3ReadPolicy: { BucketName: !Ref LogBucket }
+
+  RetrieveRunbookFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src.handlers.retrieve_runbook.handler
+      Policies:
+        - S3ReadPolicy: { BucketName: !Ref RunbookBucket }
+
+  AnalyzeIncidentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src.handlers.analyze_incident.handler
+      Timeout: 90
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource: !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${BedrockModelId}"
+
+  SaveReportFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src.handlers.save_report.handler
+      Policies:
+        - DynamoDBWritePolicy: { TableName: !Ref ReportsTable }
+
+  InvestigationStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      DefinitionUri: state_machine.asl.json
+      DefinitionSubstitutions:
+        IngestEventFunctionArn: !GetAtt IngestEventFunction.Arn
+        CollectLogsFunctionArn: !GetAtt CollectLogsFunction.Arn
+        RetrieveRunbookFunctionArn: !GetAtt RetrieveRunbookFunction.Arn
+        AnalyzeIncidentFunctionArn: !GetAtt AnalyzeIncidentFunction.Arn
+        SaveReportFunctionArn: !GetAtt SaveReportFunction.Arn
+      Policies:
+        - LambdaInvokePolicy: { FunctionName: !Ref IngestEventFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref CollectLogsFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref RetrieveRunbookFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref AnalyzeIncidentFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref SaveReportFunction }
+      Events:
+        IncidentDetected:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: [cloudops.simulator, aws.cloudwatch]
+              detail-type: [Incident Detected, CloudWatch Alarm State Change]
+
+Outputs:
+  StateMachineArn:
+    Value: !Ref InvestigationStateMachine
+  ReportsTableName:
+    Value: !Ref ReportsTable
+  RunbookBucketName:
+    Value: !Ref RunbookBucket
+  LogBucketName:
+    Value: !Ref LogBucket

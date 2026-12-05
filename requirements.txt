@@ -1,0 +1,2 @@
+# Runtime deps for the Lambda handlers (boto3 is already in the Lambda runtime).
+requests>=2.31

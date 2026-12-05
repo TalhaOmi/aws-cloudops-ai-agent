@@ -1,0 +1,39 @@
+# docker compose up --build            -> Moto (S3+DynamoDB), seed incidents, dashboard on http://localhost:8501
+# docker compose --profile llm up -d ollama && docker compose exec ollama ollama pull llama3.2
+# CLOUDOPS_PROVIDER=ollama docker compose up --build seed   -> analyse with a real local model
+x-app-env: &app-env
+  AWS_ENDPOINT_URL: http://moto:5000
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+  AWS_DEFAULT_REGION: us-east-1
+  CLOUDOPS_PROVIDER: ${CLOUDOPS_PROVIDER:-mock}
+  OLLAMA_URL: http://ollama:11434
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2}
+
+services:
+  moto:
+    image: motoserver/moto:latest
+    ports: ["5000:5000"]
+
+  seed:
+    build: .
+    environment: *app-env
+    depends_on: [moto]
+    restart: on-failure          # Moto may need a moment to accept connections
+    command: python -m src.pipeline simulate --count 16 --seed 1 --noise-rate 0.3 --inject-rate 0.1
+
+  dashboard:
+    build: .
+    environment: *app-env
+    depends_on: [moto]
+    ports: ["8501:8501"]
+    command: streamlit run dashboard/app.py --server.port 8501 --server.address 0.0.0.0
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["llm"]
+    ports: ["11434:11434"]
+    volumes: ["ollama:/root/.ollama"]
+
+volumes:
+  ollama:
