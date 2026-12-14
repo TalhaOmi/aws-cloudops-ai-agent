@@ -12,6 +12,23 @@ Parameters:
     Default: bedrock
     AllowedValues: [bedrock, mock]
 
+  GraphBackend:
+    Type: String
+    Default: "off"
+    AllowedValues: ["off", neo4j]
+    Description: Knowledge-graph step. "off" passes analyses through unchanged; "neo4j" needs the three parameters below.
+  Neo4jUri:
+    Type: String
+    Default: ""
+    Description: e.g. neo4j+s://xxxx.databases.neo4j.io (Neo4j Aura Free)
+  Neo4jUser:
+    Type: String
+    Default: neo4j
+  Neo4jPassword:
+    Type: String
+    Default: ""
+    NoEcho: true
+
 Globals:
   Function:
     Runtime: python3.12
@@ -88,6 +105,17 @@ Resources:
               Action: bedrock:InvokeModel
               Resource: !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${BedrockModelId}"
 
+  GraphRootCauseFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src.handlers.graph_rootcause.handler
+      Environment:
+        Variables:
+          CLOUDOPS_GRAPH: !Ref GraphBackend
+          NEO4J_URI: !Ref Neo4jUri
+          NEO4J_USER: !Ref Neo4jUser
+          NEO4J_PASSWORD: !Ref Neo4jPassword
+
   SaveReportFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -105,12 +133,14 @@ Resources:
         CollectLogsFunctionArn: !GetAtt CollectLogsFunction.Arn
         RetrieveRunbookFunctionArn: !GetAtt RetrieveRunbookFunction.Arn
         AnalyzeIncidentFunctionArn: !GetAtt AnalyzeIncidentFunction.Arn
+        GraphRootCauseFunctionArn: !GetAtt GraphRootCauseFunction.Arn
         SaveReportFunctionArn: !GetAtt SaveReportFunction.Arn
       Policies:
         - LambdaInvokePolicy: { FunctionName: !Ref IngestEventFunction }
         - LambdaInvokePolicy: { FunctionName: !Ref CollectLogsFunction }
         - LambdaInvokePolicy: { FunctionName: !Ref RetrieveRunbookFunction }
         - LambdaInvokePolicy: { FunctionName: !Ref AnalyzeIncidentFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref GraphRootCauseFunction }
         - LambdaInvokePolicy: { FunctionName: !Ref SaveReportFunction }
       Events:
         IncidentDetected:

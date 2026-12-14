@@ -1,0 +1,29 @@
+{
+  "_comment": "SIMULATED service dependency map. 'A: [B]' means A calls B, so B is upstream of A and a failure in B can surface as errors in A.",
+  "depends_on": {
+    "public-gateway":   ["auth-proxy", "orders-api", "catalog-api", "checkout-service"],
+    "partner-api":      ["auth-proxy", "orders-api", "billing-api"],
+    "gateway":          ["auth-proxy", "catalog-api", "payments-api", "search-api"],
+    "auth-proxy":       ["user-service", "session-store"],
+    "orders-api":       ["user-service", "billing-api", "session-store", "webhook-ingest"],
+    "billing-api":      ["payments-api", "user-service"],
+    "checkout-service": ["cart-service", "payments-api", "orders-api"],
+    "cart-service":     ["session-store", "event-tracker"],
+    "catalog-api":      ["search-api", "recommender"],
+    "recommender":      ["event-tracker"],
+    "payments-api":     ["user-service"],
+    "search-api":       [],
+    "user-service":     [],
+    "session-store":    [],
+    "event-tracker":    ["log-shipper"],
+    "webhook-ingest":   ["image-resizer"],
+    "image-resizer":    [],
+    "log-shipper":      [],
+    "report-builder":   ["data-export"],
+    "data-export":      ["etl-runner"],
+    "etl-runner":       ["ingest-worker"],
+    "ingest-worker":    [],
+    "batch-worker":     ["etl-runner"],
+    "backup-job":       ["data-export"]
+  }
+}

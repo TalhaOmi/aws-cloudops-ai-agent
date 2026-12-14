@@ -4,6 +4,7 @@ Accepts the simulator's 'Incident Detected' events and real CloudWatch alarm sta
 """
 from __future__ import annotations
 
+import datetime as dt
 import time
 
 from ..logging_utils import log
@@ -12,6 +13,15 @@ from ..taxonomy import SEVERITIES
 
 class InvalidEvent(Exception):
     pass
+
+
+def _event_ts(event: dict) -> int:
+    """Epoch seconds of the alarm (event time); falls back to arrival time if missing or unparseable."""
+    raw = event.get("time")
+    try:
+        return int(dt.datetime.fromisoformat(str(raw).replace("Z", "+00:00")).timestamp())
+    except (TypeError, ValueError):
+        return int(time.time())
 
 
 def _normalise(event: dict) -> dict:
@@ -52,6 +62,7 @@ def _normalise(event: dict) -> dict:
         "severity_hint": hint,
         "metrics": metrics,
         "event_time": event.get("time"),
+        "event_ts": _event_ts(event),
         "received_at_epoch": time.time(),
     }
 

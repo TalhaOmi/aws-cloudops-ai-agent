@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from ..handlers import analyze_incident, collect_logs, ingest_event, retrieve_runbook, save_report
+from ..handlers import analyze_incident, collect_logs, graph_rootcause, ingest_event, retrieve_runbook, save_report
 from .runner import function_name
 
 HANDLERS: dict[str, Callable] = {
@@ -11,6 +11,7 @@ HANDLERS: dict[str, Callable] = {
     "CollectLogs": collect_logs.handler,
     "RetrieveRunbook": retrieve_runbook.handler,
     "AnalyzeIncident": analyze_incident.handler,
+    "GraphRootCause": graph_rootcause.handler,
     "SaveReport": save_report.handler,
 }
 

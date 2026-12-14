@@ -22,5 +22,5 @@ def test_mock_provider_diagnoses_clean_incidents(aws, no_sleep):
 def test_history_records_every_state(aws, no_sleep):
     res = simulate(1, seed=1, sleep=no_sleep)[0]
     names = [h["state"] for h in res["history"]]
-    assert names[:5] == ["IngestEvent", "CollectLogs", "RetrieveRunbook", "AnalyzeIncident", "CheckEscalation"]
+    assert names[:6] == ["IngestEvent", "CollectLogs", "RetrieveRunbook", "AnalyzeIncident", "GraphRootCause", "CheckEscalation"]
     assert names[-2:] == ["SaveReport", "Done"]

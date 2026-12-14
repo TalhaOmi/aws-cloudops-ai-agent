@@ -1,0 +1,22 @@
+# Neo4j for the incident knowledge graph.
+#   docker compose -f knowledge_graph/docker-compose.yml up -d
+#   Browser UI: http://127.0.0.1:7474   Bolt: bolt://127.0.0.1:7687   user: neo4j
+# Demo credentials only; set NEO4J_PASSWORD in your shell or a .env file to use your own.
+services:
+  neo4j:
+    image: neo4j:5-community
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-cloudops-demo-pass}
+    volumes:
+      - neo4j_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://localhost:7474 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  neo4j_data:

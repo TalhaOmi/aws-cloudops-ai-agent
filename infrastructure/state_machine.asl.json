@@ -1,12 +1,20 @@
 {
-  "Comment": "CloudOps incident investigation: ingest -> logs -> runbook -> LLM analysis -> report",
+  "Comment": "CloudOps incident investigation: ingest -> logs -> runbook -> LLM analysis -> knowledge-graph root cause -> report",
   "StartAt": "IngestEvent",
   "States": {
     "IngestEvent": {
       "Type": "Task",
       "Resource": "${IngestEventFunctionArn}",
       "ResultPath": "$.incident",
-      "Catch": [{ "ErrorEquals": ["InvalidEvent"], "ResultPath": "$.error", "Next": "RejectEvent" }],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "InvalidEvent"
+          ],
+          "ResultPath": "$.error",
+          "Next": "RejectEvent"
+        }
+      ],
       "Next": "CollectLogs"
     },
     "RejectEvent": {
@@ -18,14 +26,32 @@
       "Type": "Task",
       "Resource": "${CollectLogsFunctionArn}",
       "ResultPath": "$.logs",
-      "Retry": [{ "ErrorEquals": ["States.TaskFailed"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }],
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
       "Next": "RetrieveRunbook"
     },
     "RetrieveRunbook": {
       "Type": "Task",
       "Resource": "${RetrieveRunbookFunctionArn}",
       "ResultPath": "$.runbooks",
-      "Retry": [{ "ErrorEquals": ["States.TaskFailed"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }],
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
       "Next": "AnalyzeIncident"
     },
     "AnalyzeIncident": {
@@ -33,9 +59,51 @@
       "Resource": "${AnalyzeIncidentFunctionArn}",
       "ResultPath": "$.analysis",
       "Retry": [
-        { "ErrorEquals": ["ProviderError", "AnalysisError"], "IntervalSeconds": 2, "MaxAttempts": 2, "BackoffRate": 2.0 }
+        {
+          "ErrorEquals": [
+            "ProviderError",
+            "AnalysisError"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
       ],
-      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.analysis_error", "Next": "MarkDegraded" }],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.analysis_error",
+          "Next": "MarkDegraded"
+        }
+      ],
+      "Next": "GraphRootCause"
+    },
+    "GraphRootCause": {
+      "Type": "Task",
+      "Comment": "Knowledge-graph tool: pass-through when CLOUDOPS_GRAPH=off; on error the analysis is kept as is.",
+      "Resource": "${GraphRootCauseFunctionArn}",
+      "ResultPath": "$.analysis",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 1,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.graph_error",
+          "Next": "CheckEscalation"
+        }
+      ],
       "Next": "CheckEscalation"
     },
     "MarkDegraded": {
@@ -47,7 +115,9 @@
         "confidence": 0,
         "severity.$": "$.incident.severity_hint",
         "degraded": true,
-        "guardrail_flags": ["analysis_failed"]
+        "guardrail_flags": [
+          "analysis_failed"
+        ]
       },
       "ResultPath": "$.analysis",
       "Next": "SaveReport"
@@ -57,8 +127,14 @@
       "Choices": [
         {
           "Or": [
-            { "Variable": "$.analysis.confidence", "NumericLessThan": 0.5 },
-            { "Variable": "$.analysis.severity", "StringEquals": "critical" }
+            {
+              "Variable": "$.analysis.confidence",
+              "NumericLessThan": 0.5
+            },
+            {
+              "Variable": "$.analysis.severity",
+              "StringEquals": "critical"
+            }
           ],
           "Next": "FlagForHuman"
         }
@@ -75,9 +151,20 @@
       "Type": "Task",
       "Resource": "${SaveReportFunctionArn}",
       "ResultPath": "$.report",
-      "Retry": [{ "ErrorEquals": ["States.TaskFailed"], "IntervalSeconds": 1, "MaxAttempts": 3, "BackoffRate": 2.0 }],
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
       "Next": "Done"
     },
-    "Done": { "Type": "Succeed" }
+    "Done": {
+      "Type": "Succeed"
+    }
   }
 }

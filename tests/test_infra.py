@@ -60,8 +60,8 @@ def test_registry_covers_every_task_in_asl():
 
 def test_functions_have_least_privilege_policies():
     for name, res in functions(template()).items():
-        if "Ingest" in name:
-            continue
+        if "Ingest" in name or "GraphRootCause" in name:
+            continue  # these touch no AWS resource (the graph step talks to Neo4j over the network), so no IAM policy
         assert res["Properties"].get("Policies"), f"{name} has no explicit policy"
 
 

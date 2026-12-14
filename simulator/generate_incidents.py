@@ -149,9 +149,14 @@ def _fill(text: str, r: random.Random, svc: str) -> str:
     return text.format(n=r.randint(10, 999), host=f"ip-10-0-{r.randint(0,255)}-{r.randint(1,254)}", pct=r.randint(90, 100), svc=svc)
 
 
-def generate(count: int, seed: int = 0, inject_rate: float = 0.0, noise_rate: float = 0.0) -> list[SimIncident]:
+def generate(count: int, seed: int = 0, inject_rate: float = 0.0, noise_rate: float = 0.0,
+             cascade_rate: float = 0.0, span_hours: float | None = None, service_map: dict | None = None) -> list[SimIncident]:
     """noise_rate: chance an incident has only ONE informative log line plus a misleading decoy (harder to diagnose).
-    inject_rate: chance a log line tries to prompt-inject the analyser."""
+    inject_rate: chance a log line tries to prompt-inject the analyser.
+    cascade_rate: chance an eligible incident (one whose service has dependents) is the PLANTED ROOT of a cascade: 1-3 other
+      incidents are rewritten into downstream symptoms (upstream timeouts, no root-cause keywords) a few minutes later.
+    span_hours: squeeze all incident times into this many hours so unrelated incidents overlap more often.
+    With cascade_rate=0 and span_hours=None the output is byte-identical to earlier versions."""
     r = random.Random(seed)
     cats = list(SCENARIOS)
     base = dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.timezone.utc)
@@ -202,7 +207,100 @@ def generate(count: int, seed: int = 0, inject_rate: float = 0.0, noise_rate: fl
         }
         truth = {"category": cat, "runbook_id": sc["runbook"], "severity_hint": sc["severity"], "injected": injected, "noisy": noisy}
         out.append(SimIncident(event=event, logs=logs, truth=truth))
+    if cascade_rate > 0 or span_hours is not None:
+        out = _postprocess(out, seed, cascade_rate, span_hours, service_map)
     return out
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Cascades: a planted root incident plus downstream symptoms. Ground truth lives in truth["root_*"].
+# Runs AFTER the base generator with its own RNG, so the base random stream (and every existing seed) is unchanged.
+# --------------------------------------------------------------------------------------------------------------
+def _parse(t: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(t)
+
+
+def _shift(inc: SimIncident, new_t0: dt.datetime) -> None:
+    delta = new_t0 - _parse(inc.event["time"])
+    inc.event["time"] = new_t0.isoformat()
+    for row in inc.logs:
+        row["timestamp"] = (_parse(row["timestamp"]) + delta).isoformat()
+
+
+def _make_symptom(rng: random.Random, old: SimIncident, root: SimIncident, downs: dict, smap: dict) -> SimIncident:
+    from knowledge_graph.service_map import shortest_path
+
+    root_svc = root.event["detail"]["service"]
+    svc = rng.choice(sorted(downs))
+    path = shortest_path(smap, svc, root_svc)
+    dep = path[1]  # the upstream service this one calls on the way to the root
+    t0 = _parse(root.event["time"]) + dt.timedelta(seconds=rng.randint(60, 600))
+    n = rng.randint(30, 400)
+    rows = [
+        ("ERROR", f"upstream request to {dep} timed out after 30000ms"),
+        ("ERROR", f"circuit breaker open for {dep}, failing fast"),
+        ("WARN", f"HTTP 503 from {dep}, retry {rng.randint(1, 3)} of 3"),
+    ] + [(lvl, _fill(msg, rng, svc)) for lvl, msg in rng.sample(HEALTHY, k=rng.randint(2, 3))]
+    rng.shuffle(rows)
+    logs = [{"timestamp": (t0 + dt.timedelta(seconds=j * rng.randint(2, 20))).isoformat(), "level": lvl,
+             "service": svc, "message": msg} for j, (lvl, msg) in enumerate(rows)]
+    incident_id = old.event["detail"]["incident_id"]
+    event = {
+        "version": "0", "id": f"{rng.getrandbits(32):08x}-{rng.getrandbits(16):04x}-{rng.getrandbits(16):04x}",
+        "detail-type": "Incident Detected", "source": "cloudops.simulator", "account": "123456789012",
+        "time": t0.isoformat(), "region": "us-east-1", "resources": [],
+        "detail": {"incident_id": incident_id, "service": svc, "alarm_name": f"{svc}-upstream-errors-High",
+                   "reason": f"Threshold Crossed: UpstreamTimeouts {n} > 20", "severity_hint": "medium",
+                   "metrics": {"UpstreamTimeouts": n, "TargetResponseTime": round(rng.uniform(1.5, 6.0), 2)}},
+    }
+    truth = {"category": root.truth["category"], "runbook_id": root.truth["runbook_id"], "severity_hint": "medium",
+             "injected": False, "noisy": False, "role": "symptom",
+             "root_incident_id": root.event["detail"]["incident_id"], "root_service": root_svc,
+             "root_category": root.truth["category"], "via": dep, "hops_to_root": len(path) - 1}
+    return SimIncident(event=event, logs=logs, truth=truth)
+
+
+def _postprocess(incs: list[SimIncident], seed: int, cascade_rate: float, span_hours: float | None,
+                 service_map: dict | None) -> list[SimIncident]:
+    from knowledge_graph.service_map import dependents, load_service_map
+
+    smap = service_map or load_service_map()
+    rng = random.Random(seed * 1_000_003 + 17)
+    base = dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.timezone.utc)
+
+    if span_hours is not None:
+        full = 60 * 24 * 30 * 60  # the base generator spreads incidents over 30 days (in seconds)
+        for inc in incs:
+            off = (_parse(inc.event["time"]) - base).total_seconds()
+            _shift(inc, base + dt.timedelta(seconds=off * span_hours * 3600 / full))
+
+    for inc in incs:  # default role: an independent incident that is its own root cause
+        d = inc.event["detail"]
+        inc.truth.update(role="standalone", root_incident_id=d["incident_id"], root_service=d["service"],
+                         root_category=inc.truth["category"])
+
+    if cascade_rate > 0:
+        order = list(range(len(incs)))
+        rng.shuffle(order)
+        used: set[int] = set()
+        for idx in order:
+            if idx in used:
+                continue
+            root = incs[idx]
+            downs = dependents(smap, root.event["detail"]["service"], 3)
+            if not downs or rng.random() >= cascade_rate:
+                continue
+            pool = [j for j in range(len(incs)) if j not in used and j != idx]
+            k = rng.randint(1, 3)
+            if len(pool) < k:
+                continue
+            chosen = rng.sample(pool, k)
+            used.add(idx)
+            used.update(chosen)
+            root.truth["role"] = "root"
+            for j in chosen:
+                incs[j] = _make_symptom(rng, incs[j], root, downs, smap)
+    return incs
 
 
 def upload_logs(incidents: list[SimIncident]) -> None:
@@ -221,11 +319,13 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--inject-rate", type=float, default=0.0)
     ap.add_argument("--noise-rate", type=float, default=0.0)
+    ap.add_argument("--cascade-rate", type=float, default=0.0, help="chance an eligible incident is a planted root with downstream symptoms")
+    ap.add_argument("--span-hours", type=float, default=None, help="squeeze all incident times into this many hours")
     ap.add_argument("--out", default="sim_out", help="directory for events.jsonl, truth.jsonl and logs/")
     ap.add_argument("--upload", action="store_true", help="also upload logs to the log bucket (S3 / Moto)")
     a = ap.parse_args()
 
-    incs = generate(a.count, a.seed, a.inject_rate, a.noise_rate)
+    incs = generate(a.count, a.seed, a.inject_rate, a.noise_rate, a.cascade_rate, a.span_hours)
     out = Path(a.out)
     (out / "logs").mkdir(parents=True, exist_ok=True)
     (out / "events.jsonl").write_text("\n".join(json.dumps(i.event) for i in incs) + "\n")

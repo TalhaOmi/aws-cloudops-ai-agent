@@ -33,10 +33,14 @@ def run_incident(event: dict, sleep=None) -> dict:
     return machine.run(event)
 
 
-def simulate(count: int, seed: int = 0, inject_rate: float = 0.0, noise_rate: float = 0.0, sleep=None) -> list[dict]:
+def simulate(count: int, seed: int = 0, inject_rate: float = 0.0, noise_rate: float = 0.0, sleep=None,
+             cascade_rate: float = 0.0, span_hours: float | None = None) -> list[dict]:
     from simulator.generate_incidents import generate, upload_logs
 
-    incidents = generate(count, seed=seed, inject_rate=inject_rate, noise_rate=noise_rate)
+    incidents = generate(count, seed=seed, inject_rate=inject_rate, noise_rate=noise_rate,
+                         cascade_rate=cascade_rate, span_hours=span_hours)
+    if cascade_rate > 0 or span_hours is not None:  # the graph step needs events in time order, like a live stream
+        incidents = sorted(incidents, key=lambda i: i.event["time"])
     upload_logs(incidents)
     results = []
     for inc in incidents:
@@ -56,6 +60,8 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("--seed", type=int, default=0)
     sp.add_argument("--inject-rate", type=float, default=0.0)
     sp.add_argument("--noise-rate", type=float, default=0.0)
+    sp.add_argument("--cascade-rate", type=float, default=0.0, help="plant root incidents with downstream symptoms (simulated)")
+    sp.add_argument("--span-hours", type=float, default=None, help="squeeze incident times into this many hours")
     rp = sub.add_parser("run-event", help="investigate one EventBridge event from a JSON file")
     rp.add_argument("path")
     args = ap.parse_args(argv)
@@ -68,7 +74,7 @@ def main(argv: list[str] | None = None) -> None:
         from .storage.bootstrap import bootstrap
 
         bootstrap()
-        for r in simulate(args.count, args.seed, args.inject_rate, args.noise_rate):
+        for r in simulate(args.count, args.seed, args.inject_rate, args.noise_rate, cascade_rate=args.cascade_rate, span_hours=args.span_hours):
             rep = r["output"].get("analysis", {})
             print(f"{r['status']:9} {r['truth']['category']:26} -> {rep.get('category','-'):26} "
                   f"conf={rep.get('confidence','-')} sev={rep.get('severity','-')} {r['duration_ms']}ms")
