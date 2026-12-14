@@ -23,6 +23,7 @@ handlers, S3, DynamoDB, an LLM analysis step) that runs locally with no AWS acco
 | EventBridge | simulated events; real CloudWatch alarm events are also accepted by `ingest_event` |
 | Step Functions | `src/workflow/runner.py` executes the ASL file (Task, Choice, Pass, Succeed, Fail, Retry, Catch) |
 | LLM | `mock` provider (deterministic, rule-based). `ollama` and `bedrock` providers are covered by unit tests with fake clients only |
+| Knowledge graph (optional step) | Cypher queries run on Neo4j 5 in Docker (loader and workflow step) and on embedded Kuzu (tests and accuracy evals); off by default, see below |
 | CloudWatch | structured JSON log lines on stdout |
 | Dashboard | Streamlit app, run under Streamlit's `AppTest` against in-process Moto |
 
@@ -31,7 +32,7 @@ handlers, S3, DynamoDB, an LLM analysis step) that runs locally with no AWS acco
 ```bash
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements-dev.txt
-pytest                                                  # 78 tests, no network, no Docker, no AWS account
+pytest                                                  # 94 tests, no network, no Docker, no AWS account
 python -m evals.run_evals                               # 80 simulated incidents, writes evals/results/latest.json
 ```
 
